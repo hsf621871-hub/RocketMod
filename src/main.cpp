@@ -149,6 +149,16 @@ void LoadConfig() {
        >> g_OfflineMode >> g_ShowOfflineBanner;
 }
 
+void ExportOfflinePreset(const CarPreset& p) {
+    std::ofstream out("rocketmod_offline_preset.txt");
+    if (!out.is_open()) return;
+    out << "name=" << p.name << "\n"
+        << "body=" << p.body << "\n"
+        << "decal=" << p.decal << "\n"
+        << "wheels=" << p.wheels << "\n"
+        << "boost=" << p.boost << "\n"
+        << "goalExplosion=" << p.goalExplosion << "\n";
+}
 void ApplyRocketModTheme() {
     ImGuiStyle& style = ImGui::GetStyle();
     style.WindowRounding   = g_CornerRounding;
@@ -564,6 +574,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
                 ImGui::InputText("Wheels", p.wheels, IM_ARRAYSIZE(p.wheels));
                 ImGui::InputText("Boost", p.boost, IM_ARRAYSIZE(p.boost));
                 ImGui::InputText("Goal Explosion", p.goalExplosion, IM_ARRAYSIZE(p.goalExplosion));
+
+                ImGui::Spacing();
+                if (ImGui::Button("Send Preset to Offline Plugin", ImVec2(240, 32))) {
+                    ExportOfflinePreset(p);
+                }
+            
             } else if (g_ActiveTab == 7) {
                 ImGui::PushFont(g_FontBold); ImGui::Text("Miscellaneous Utilities"); ImGui::PopFont();
                 ImGui::Separator();
