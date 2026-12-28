@@ -273,4 +273,329 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
         // Update mouse activity speed
         POINT curMouse;
         GetCursorPos(&curMouse);
-        float dx = (float)(curMouse.x - g_LastMousePos
+        float dx = (float)(curMouse.x - g_LastMousePos.x);
+        float dy = (float)(curMouse.y - g_LastMousePos.y);
+        float dist = std::sqrt(dx * dx + dy * dy);
+        g_MouseSpeed = g_MouseSpeed * 0.85f + dist * 0.15f;
+        g_LastMousePos = curMouse;
+
+        ApplyRocketModTheme();
+        io.FontGlobalScale = g_UIScale;
+
+        ImGui_ImplDX11_NewFrame();
+        ImGui_ImplWin32_NewFrame();
+        ImGui::NewFrame();
+
+        // Update drill countdown & boost hold timers
+        if (g_DrillTimerRunning && g_DrillSecondsLeft > 0.0f) {
+            g_DrillSecondsLeft -= io.DeltaTime;
+            if (g_DrillSecondsLeft < 0.0f) g_DrillSecondsLeft = 0.0f;
+        }
+        if ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) {
+            g_BoostHoldTime += io.DeltaTime;
+        } else {
+            g_BoostHoldTime = 0.0f;
+        }
+
+        // Update frametime graph
+        float frameMs = (io.Framerate > 0.0f) ? (1000.0f / io.Framerate) : 0.0f;
+        g_FrametimeHistory[g_FrametimeOffset] = frameMs;
+        g_FrametimeOffset = (g_FrametimeOffset + 1) % IM_ARRAYSIZE(g_FrametimeHistory);
+
+        ImGuiWindowFlags hudFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+        if (g_LockHUD) hudFlags |= ImGuiWindowFlags_NoMove;
+
+        // --- ON-SCREEN HUD WIDGETS ---
+        if (!g_HideAllHUD) {
+            // 1. Performance & Time HUD
+            if (g_ShowFPS || g_ShowFrametime || g_ShowGraph || g_ShowClock || g_ShowSessionTimer) {
+                ImGui::SetNextWindowBgAlpha(g_OverlayOpacity);
+                ImGui::Begin("HUD_Main", nullptr, hudFlags);
+                ImGui::TextColored(g_AccentColor, "ROCKET MOD");
+                if (g_ShowFPS)       { ImGui::SameLine(); ImGui::Text("| %.0f FPS", io.Framerate); }
+                if (g_ShowFrametime) { ImGui::SameLine(); ImGui::Text("| %.1f ms", frameMs); }
+                if (g_ShowGraph)     { ImGui::PlotLines("##FT", g_FrametimeHistory, IM_ARRAYSIZE(g_FrametimeHistory), g_FrametimeOffset, nullptr, 0.0f, 33.3f, ImVec2(190, 30)); }
+                if (g_ShowClock) {
+                    std::time_t now = std::time(nullptr);
+                    std::tm localTm;
+                    localtime_s(&localTm, &now);
+                    char timeBuf[32];
+                    if (g_Clock24Hour) std::strftime(timeBuf, sizeof(timeBuf), "%H:%M:%S", &localTm);
+                    else               std::strftime(timeBuf, sizeof(timeBuf), "%I:%M:%S %p", &localTm);
+                    ImGui::Text("Time: %s", timeBuf);
+                }
+                if (g_ShowSessionTimer) {
+                    ULONGLONG elapsedSec = (GetTickCount64() - g_SessionStartTick) / 1000;
+                    ImGui::Text("Session: %02d:%02d:%02d", (int)(elapsedSec / 3600), (int)((elapsedSec % 3600) / 60), (int)(elapsedSec % 60));
+                }
+                if (g_ShowBoostTimer && g_BoostHoldTime > 0.01f) {
+                    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Boost Hold: %.2fs", g_BoostHoldTime);
+                }
+                ImGui::End();
+            }
+
+            // 2. Win / Loss Stats HUD
+            if (g_ShowStats) {
+                ImGui::SetNextWindowBgAlpha(g_OverlayOpacity);
+                ImGui::Begin("HUD_Stats", nullptr, hudFlags);
+                int total = g_Wins + g_Losses;
+                float winRate = (total > 0) ? ((float)g_Wins / (float)total * 100.0f) : 0.0f;
+                ImGui::TextColored(g_AccentColor, "SESSION STATS");
+                ImGui::Text("W: %d  |  L: %d  |  %.0f%%", g_Wins, g_Losses, winRate);
+                ImGui::Text("Streak: %d", g_Streak);
+                ImGui::End();
+            }
+
+            // 3. Input Visualizer HUD
+            if (g_ShowInputOverlay) {
+                ImGui::SetNextWindowBgAlpha(g_OverlayOpacity);
+                ImGui::Begin("HUD_Input", nullptr, hudFlags);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 50.0f);
+                DrawKeyBox("W", 'W', ImVec2(40, 40));
+                DrawKeyBox("A", 'A', ImVec2(40, 40)); ImGui::SameLine();
+                DrawKeyBox("S", 'S', ImVec2(40, 40)); ImGui::SameLine();
+                DrawKeyBox("D", 'D', ImVec2(40, 40));
+                DrawKeyBox("SHIFT", VK_LSHIFT, ImVec2(65, 30)); ImGui::SameLine();
+                DrawKeyBox("SPACE", VK_SPACE, ImVec2(65, 30));
+                DrawKeyBox("LMB", VK_LBUTTON, ImVec2(65, 26)); ImGui::SameLine();
+                DrawKeyBox("RMB", VK_RBUTTON, ImVec2(65, 26));
+                if (g_ShowMouseMeter) {
+                    float barFrac = g_MouseSpeed / 40.0f;
+                    if (barFrac > 1.0f) barFrac = 1.0f;
+                    ImGui::TextDisabled("Mouse Activity");
+                    ImGui::ProgressBar(barFrac, ImVec2(140, 8), "");
+                }
+                ImGui::End();
+            }
+
+            // 4. Break Reminder Banner (Misc Tab Feature)
+            if (g_ShowBreakAlert) {
+                ULONGLONG breakElapsedMin = (GetTickCount64() - g_LastBreakReset) / 60000;
+                if ((float)breakElapsedMin >= g_BreakIntervalMin) {
+                    ImGui::SetNextWindowBgAlpha(0.92f);
+                    ImGui::Begin("HUD_Break", nullptr, hudFlags);
+                    ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.2f, 1.0f), "Time for a quick stretch & water break!");
+                    ImGui::End();
+                }
+            }
+
+            // 5. Center Crosshair Overlay
+            if (g_ShowCrosshair) {
+                ImDrawList* draw = ImGui::GetBackgroundDrawList();
+                ImVec2 center(screenW * 0.5f, screenH * 0.5f);
+                ImU32 col = ImGui::ColorConvertFloat4ToU32(g_CrosshairColor);
+                if (g_CrosshairShape == 0) {
+                    draw->AddLine(ImVec2(center.x - g_CrosshairSize, center.y), ImVec2(center.x + g_CrosshairSize, center.y), col, 2.0f);
+                    draw->AddLine(ImVec2(center.x, center.y - g_CrosshairSize), ImVec2(center.x, center.y + g_CrosshairSize), col, 2.0f);
+                } else if (g_CrosshairShape == 1) {
+                    draw->AddCircleFilled(center, g_CrosshairSize * 0.45f, col);
+                } else {
+                    draw->AddCircle(center, g_CrosshairSize, col, 24, 2.0f);
+                }
+            }
+        }
+
+        // --- BAKKESMOD-STYLE TOP-TABBED MENU ---
+        if (g_MenuOpen) {
+            ImGui::SetNextWindowSize(ImVec2(660, 460), ImGuiCond_FirstUseEver);
+            ImGui::Begin("RocketModMain", &g_MenuOpen, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
+
+            // Header Bar
+            ImGui::PushFont(g_FontBold);
+            ImGui::TextColored(g_AccentColor, "ROCKET");
+            ImGui::SameLine(0, 4);
+            ImGui::Text("MOD");
+            ImGui::PopFont();
+
+            ImGui::SameLine(0, 12);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 1);
+            DrawModeBadge("ONLINE SAFE", ImVec4(0.10f, 0.36f, 0.22f, 0.90f), ImVec4(0.32f, 0.92f, 0.56f, 1.0f));
+
+            ImGui::SameLine(ImGui::GetWindowWidth() - 44);
+            if (ImGui::Button("X", ImVec2(28, 28))) {
+                g_MenuOpen = false;
+                SetClickThrough(hwnd, true);
+            }
+
+            ImGui::Spacing();
+
+            // Top Horizontal Tabs (BakkesMod-style)
+            if (TopTabButton("  HUD  ", g_ActiveTab == 0))        g_ActiveTab = 0; ImGui::SameLine();
+            if (TopTabButton("  Training  ", g_ActiveTab == 1))   g_ActiveTab = 1; ImGui::SameLine();
+            if (TopTabButton("  Inputs  ", g_ActiveTab == 2))     g_ActiveTab = 2; ImGui::SameLine();
+            if (TopTabButton("  Stats  ", g_ActiveTab == 3))      g_ActiveTab = 3; ImGui::SameLine();
+            if (TopTabButton("  Crosshair  ", g_ActiveTab == 4))  g_ActiveTab = 4; ImGui::SameLine();
+            if (TopTabButton("  Appearance  ", g_ActiveTab == 5)) g_ActiveTab = 5; ImGui::SameLine();
+            if (TopTabButton("  Misc  ", g_ActiveTab == 6))       g_ActiveTab = 6;
+
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            // Main Content Card
+            ImGui::BeginChild("MainContent", ImVec2(0, -34), true);
+
+            if (g_ActiveTab == 0) {
+                ImGui::PushFont(g_FontBold); ImGui::Text("HUD & Performance"); ImGui::PopFont();
+                ImGui::Separator();
+                ImGui::Checkbox("Show FPS Counter", &g_ShowFPS);
+                ImGui::Checkbox("Show Frametime (ms)", &g_ShowFrametime);
+                ImGui::Checkbox("Show Frametime Graph", &g_ShowGraph);
+                ImGui::Checkbox("Show Live Clock", &g_ShowClock);
+                ImGui::Checkbox("Use 24-Hour Clock", &g_Clock24Hour);
+                ImGui::Checkbox("Show Session Timer", &g_ShowSessionTimer);
+                if (ImGui::Button("Reset Session Timer")) g_SessionStartTick = GetTickCount64();
+                ImGui::Checkbox("Lock HUD Positions", &g_LockHUD);
+            } else if (g_ActiveTab == 1) {
+                ImGui::PushFont(g_FontBold); ImGui::Text("Training & Warmup Drills"); ImGui::PopFont();
+                ImGui::Separator();
+                ImGui::Checkbox("Show Boost-Hold Timer (RMB)", &g_ShowBoostTimer);
+                ImGui::Spacing();
+                ImGui::Text("Warmup Drill Checklist:");
+                for (int i = 0; i < 5; i++) {
+                    ImGui::Checkbox(g_DrillNames[i], &g_DrillDone[i]);
+                }
+                ImGui::Spacing();
+                int dMin = (int)(g_DrillSecondsLeft / 60.0f);
+                int dSec = (int)g_DrillSecondsLeft % 60;
+                ImGui::Text("Drill Timer: %02d:%02d", dMin, dSec);
+                if (ImGui::Button(g_DrillTimerRunning ? "Pause Timer" : "Start Timer", ImVec2(110, 30))) g_DrillTimerRunning = !g_DrillTimerRunning;
+                ImGui::SameLine();
+                if (ImGui::Button("Reset 5m", ImVec2(90, 30))) { g_DrillTimerRunning = false; g_DrillSecondsLeft = 300.0f; }
+            } else if (g_ActiveTab == 2) {
+                ImGui::PushFont(g_FontBold); ImGui::Text("Input Visualizer"); ImGui::PopFont();
+                ImGui::Separator();
+                ImGui::Checkbox("Show Keyboard & Mouse Overlay", &g_ShowInputOverlay);
+                ImGui::Checkbox("Show Mouse Activity Meter", &g_ShowMouseMeter);
+            } else if (g_ActiveTab == 3) {
+                ImGui::PushFont(g_FontBold); ImGui::Text("Session Win / Loss Tracker"); ImGui::PopFont();
+                ImGui::Separator();
+                ImGui::Checkbox("Show Stats Widget on Screen", &g_ShowStats);
+                ImGui::Spacing();
+                if (ImGui::Button("+1 Win", ImVec2(100, 34)))  { g_Wins++; g_Streak = (g_Streak >= 0) ? g_Streak + 1 : 1; }
+                ImGui::SameLine();
+                if (ImGui::Button("+1 Loss", ImVec2(100, 34))) { g_Losses++; g_Streak = (g_Streak <= 0) ? g_Streak - 1 : -1; }
+                ImGui::SameLine();
+                if (ImGui::Button("Reset Stats", ImVec2(105, 34))) { g_Wins = 0; g_Losses = 0; g_Streak = 0; }
+                ImGui::Spacing();
+                ImGui::Text("Record: %d W - %d L  |  Streak: %d", g_Wins, g_Losses, g_Streak);
+            } else if (g_ActiveTab == 4) {
+                ImGui::PushFont(g_FontBold); ImGui::Text("Center Crosshair"); ImGui::PopFont();
+                ImGui::Separator();
+                ImGui::Checkbox("Enable Center Crosshair", &g_ShowCrosshair);
+                ImGui::Combo("Crosshair Shape", &g_CrosshairShape, g_CrosshairShapes, IM_ARRAYSIZE(g_CrosshairShapes));
+                ImGui::SliderFloat("Crosshair Size", &g_CrosshairSize, 4.0f, 24.0f, "%.0f px");
+                ImGui::ColorEdit3("Crosshair Color", (float*)&g_CrosshairColor);
+            } else if (g_ActiveTab == 5) {
+                ImGui::PushFont(g_FontBold); ImGui::Text("Appearance & Themes"); ImGui::PopFont();
+                ImGui::Separator();
+                ImGui::ColorEdit3("Accent Color", (float*)&g_AccentColor);
+                ImGui::TextDisabled("Theme Presets:");
+                if (ImGui::Button("Blue"))   g_AccentColor = ImVec4(0.18f, 0.55f, 1.0f, 1.0f); ImGui::SameLine();
+                if (ImGui::Button("Red"))    g_AccentColor = ImVec4(0.95f, 0.25f, 0.30f, 1.0f); ImGui::SameLine();
+                if (ImGui::Button("Green"))  g_AccentColor = ImVec4(0.20f, 0.88f, 0.50f, 1.0f); ImGui::SameLine();
+                if (ImGui::Button("Purple")) g_AccentColor = ImVec4(0.65f, 0.35f, 1.0f, 1.0f); ImGui::SameLine();
+                if (ImGui::Button("Gold"))   g_AccentColor = ImVec4(1.0f, 0.78f, 0.18f, 1.0f);
+                ImGui::SliderFloat("HUD Opacity", &g_OverlayOpacity, 0.2f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Corner Rounding", &g_CornerRounding, 0.0f, 16.0f, "%.0f px");
+                ImGui::SliderFloat("UI Scale", &g_UIScale, 0.8f, 1.3f, "%.2fx");
+            } else if (g_ActiveTab == 6) {
+                ImGui::PushFont(g_FontBold); ImGui::Text("Miscellaneous Utilities"); ImGui::PopFont();
+                ImGui::Separator();
+                ImGui::Combo("Menu Toggle Key", &g_MenuKeyIndex, g_MenuKeyNames, IM_ARRAYSIZE(g_MenuKeyNames));
+                ImGui::Text("Panic Hide-All-HUD Key:  F6");
+                ImGui::Spacing();
+                ImGui::Checkbox("Enable Break / Hydration Reminder", &g_ShowBreakAlert);
+                ImGui::SliderFloat("Break Interval (min)", &g_BreakIntervalMin, 15.0f, 90.0f, "%.0f min");
+                if (ImGui::Button("Reset Break Timer")) g_LastBreakReset = GetTickCount64();
+                ImGui::Spacing();
+                ImGui::Text("Quick Notes / Scrim Callouts:");
+                ImGui::InputTextMultiline("##Notes", g_QuickNotes, IM_ARRAYSIZE(g_QuickNotes), ImVec2(-1, 60));
+                ImGui::Spacing();
+                if (ImGui::Button("Save Settings", ImVec2(140, 32))) SaveConfig();
+                ImGui::SameLine();
+                if (ImGui::Button("Reload Settings", ImVec2(140, 32))) LoadConfig();
+            }
+
+            ImGui::EndChild();
+
+            // Bottom Footer
+            ImGui::Spacing();
+            ImGui::TextDisabled("Rocket Mod v0.4 (Top-Tabbed)  |  Menu: %s  |  Hide HUD: F6", g_MenuKeyNames[g_MenuKeyIndex]);
+            ImGui::End();
+        }
+
+        ImGui::Render();
+        const float clear_color[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
+        g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear_color);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        g_pSwapChain->Present(1, 0);
+    }
+
+    SaveConfig();
+    ImGui_ImplDX11_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext();
+    CleanupDeviceD3D();
+    ::DestroyWindow(hwnd);
+    ::UnregisterClass(wc.lpszClassName, wc.hInstance);
+    return 0;
+}
+
+// --- DirectX 11 Boilerplate ---
+bool CreateDeviceD3D(HWND hWnd) {
+    DXGI_SWAP_CHAIN_DESC sd = {};
+    sd.BufferCount = 2;
+    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.OutputWindow = hWnd;
+    sd.SampleDesc.Count = 1;
+    sd.Windowed = TRUE;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+
+    D3D_FEATURE_LEVEL featureLevel;
+    const D3D_FEATURE_LEVEL featureLevelArray[2] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+    if (D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, featureLevelArray, 2, D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext) != S_OK)
+        return false;
+
+    CreateRenderTarget();
+    return true;
+}
+
+void CleanupDeviceD3D() {
+    CleanupRenderTarget();
+    if (g_pSwapChain) { g_pSwapChain->Release(); g_pSwapChain = nullptr; }
+    if (g_pd3dDeviceContext) { g_pd3dDeviceContext->Release(); g_pd3dDeviceContext = nullptr; }
+    if (g_pd3dDevice) { g_pd3dDevice->Release(); g_pd3dDevice = nullptr; }
+}
+
+void CreateRenderTarget() {
+    ID3D11Texture2D* pBackBuffer = nullptr;
+    g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&pBackBuffer));
+    g_pd3dDevice->CreateRenderTargetView(pBackBuffer, nullptr, &g_mainRenderTargetView);
+    pBackBuffer->Release();
+}
+
+void CleanupRenderTarget() {
+    if (g_mainRenderTargetView) { g_mainRenderTargetView->Release(); g_mainRenderTargetView = nullptr; }
+}
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
+        return true;
+
+    switch (msg) {
+    case WM_SIZE:
+        if (g_pd3dDevice != nullptr && wParam != SIZE_MINIMIZED) {
+            CleanupRenderTarget();
+            g_pSwapChain->ResizeBuffers(0, (UINT)LOWORD(lParam), (UINT)HIWORD(lParam), DXGI_FORMAT_UNKNOWN, 0);
+            CreateRenderTarget();
+        }
+        return 0;
+    case WM_DESTROY:
+        ::PostQuitMessage(0);
+        return 0;
+    }
+    return ::DefWindowProc(hWnd, msg, wParam, lParam);
+}
