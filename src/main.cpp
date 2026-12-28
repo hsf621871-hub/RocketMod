@@ -25,8 +25,9 @@ static ImFont* g_FontBold = nullptr;
 
 // --- Core State ---
 static bool g_MenuOpen = true;
-static int  g_ActiveTab = 0; // 0=HUD, 1=Training, 2=Inputs, 3=Stats, 4=Crosshair, 5=Appearance, 6=Misc
+static int  g_ActiveTab = 0; // 0=HUD, 1=Training, 2=Inputs, 3=Stats, 4=Crosshair, 5=Appearance, 6=Offline, 7=Misc
 static bool g_HideAllHUD = false;
+static bool g_OfflineMode = false;
 
 // --- Tab 0: HUD & Perf ---
 static bool  g_ShowFPS = true;
@@ -44,7 +45,7 @@ static bool  g_LockHUD = false;
 static bool  g_DrillDone[5] = { false, false, false, false, false };
 static const char* g_DrillNames[5] = { "Freeplay Ball Chase", "Fast Aerials", "Half-Flips", "Wall Clears", "Speedflips" };
 static bool  g_DrillTimerRunning = false;
-static float g_DrillSecondsLeft = 300.0f; // 5 min default
+static float g_DrillSecondsLeft = 300.0f;
 static float g_BoostHoldTime = 0.0f;
 static bool  g_ShowBoostTimer = true;
 
@@ -73,7 +74,26 @@ static ImVec4 g_AccentColor = ImVec4(0.18f, 0.55f, 1.0f, 1.0f);
 static float  g_OverlayOpacity = 0.85f;
 static float  g_CornerRounding = 8.0f;
 
-// --- Tab 6: Misc ---
+// --- Tab 6: Offline Mode & Loadout Planner ---
+struct CarPreset {
+    char name[64];
+    char body[64];
+    char decal[64];
+    char wheels[64];
+    char boost[64];
+    char goalExplosion[64];
+};
+static int g_SelectedPreset = 0;
+static CarPreset g_Presets[5] = {
+    { "Alpha Main",  "Octane (TW)",  "None (Anodized)", "Cristiano",     "Gold Rush (Alpha)", "Dueling Dragons" },
+    { "Clean Fennec","Fennec",       "Ombre",           "Black Dieci",   "Standard (Yellow)", "Hellfire" },
+    { "Dominus",     "Dominus",      "Suji",            "Tunica (Black)","Ion (Black)",       "Atomizer" },
+    { "Custom 4",    "Octane",       "Stripe",          "OEM (Black)",   "Sparkles",          "Standard" },
+    { "Custom 5",    "Fennec",       "Huntress",        "Zomba (TW)",    "Flamethrower",      "Shattered" }
+};
+static bool g_ShowOfflineBanner = true;
+
+// --- Tab 7: Misc ---
 static char  g_QuickNotes[256] = "Scrim notes / mechanics to focus on...";
 static bool  g_ShowBreakAlert = false;
 static float g_BreakIntervalMin = 45.0f;
@@ -109,7 +129,8 @@ void SaveConfig() {
         << g_MenuKeyIndex << "\n" << g_UIScale << "\n"
         << g_AccentColor.x << " " << g_AccentColor.y << " " << g_AccentColor.z << "\n"
         << g_OverlayOpacity << "\n" << g_CornerRounding << "\n" << g_LockHUD << "\n"
-        << g_ShowBoostTimer << "\n" << g_ShowBreakAlert << "\n" << g_BreakIntervalMin << "\n";
+        << g_ShowBoostTimer << "\n" << g_ShowBreakAlert << "\n" << g_BreakIntervalMin << "\n"
+        << g_OfflineMode << "\n" << g_ShowOfflineBanner << "\n";
 }
 
 void LoadConfig() {
@@ -124,7 +145,8 @@ void LoadConfig() {
        >> g_MenuKeyIndex >> g_UIScale
        >> g_AccentColor.x >> g_AccentColor.y >> g_AccentColor.z
        >> g_OverlayOpacity >> g_CornerRounding >> g_LockHUD
-       >> g_ShowBoostTimer >> g_ShowBreakAlert >> g_BreakIntervalMin;
+       >> g_ShowBoostTimer >> g_ShowBreakAlert >> g_BreakIntervalMin
+       >> g_OfflineMode >> g_ShowOfflineBanner;
 }
 
 void ApplyRocketModTheme() {
@@ -168,16 +190,17 @@ bool TopTabButton(const char* label, bool isActive) {
     return clicked;
 }
 
-void DrawModeBadge(const char* text, ImVec4 bgColor, ImVec4 textColor) {
+bool DrawModeBadgeButton(const char* text, ImVec4 bgColor, ImVec4 textColor) {
     ImGui::PushStyleColor(ImGuiCol_Button, bgColor);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, bgColor);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(bgColor.x + 0.08f, bgColor.y + 0.08f, bgColor.z + 0.08f, bgColor.w));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, bgColor);
     ImGui::PushStyleColor(ImGuiCol_Text, textColor);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10, 4));
-    ImGui::Button(text);
+    bool clicked = ImGui::Button(text);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(4);
+    return clicked;
 }
 
 void DrawKeyBox(const char* label, int virtualKey, ImVec2 size) {
@@ -368,7 +391,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
                 ImGui::End();
             }
 
-            // 4. Break Reminder Banner (Misc Tab Feature)
+            // 4. Break Reminder Banner
             if (g_ShowBreakAlert) {
                 ULONGLONG breakElapsedMin = (GetTickCount64() - g_LastBreakReset) / 60000;
                 if ((float)breakElapsedMin >= g_BreakIntervalMin) {
@@ -397,7 +420,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
         // --- BAKKESMOD-STYLE TOP-TABBED MENU ---
         if (g_MenuOpen) {
-            ImGui::SetNextWindowSize(ImVec2(660, 460), ImGuiCond_FirstUseEver);
+            ImGui::SetNextWindowSize(ImVec2(720, 480), ImGuiCond_FirstUseEver);
             ImGui::Begin("RocketModMain", &g_MenuOpen, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
 
             // Header Bar
@@ -409,7 +432,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
             ImGui::SameLine(0, 12);
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 1);
-            DrawModeBadge("ONLINE SAFE", ImVec4(0.10f, 0.36f, 0.22f, 0.90f), ImVec4(0.32f, 0.92f, 0.56f, 1.0f));
+            if (!g_OfflineMode) {
+                if (DrawModeBadgeButton("ONLINE SAFE", ImVec4(0.10f, 0.36f, 0.22f, 0.90f), ImVec4(0.32f, 0.92f, 0.56f, 1.0f))) {
+                    g_OfflineMode = true;
+                }
+            } else {
+                if (DrawModeBadgeButton("OFFLINE PRESETS", ImVec4(0.45f, 0.28f, 0.08f, 0.92f), ImVec4(1.0f, 0.78f, 0.25f, 1.0f))) {
+                    g_OfflineMode = false;
+                }
+            }
 
             ImGui::SameLine(ImGui::GetWindowWidth() - 44);
             if (ImGui::Button("X", ImVec2(28, 28))) {
@@ -419,14 +450,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
             ImGui::Spacing();
 
-            // Top Horizontal Tabs (BakkesMod-style)
-            if (TopTabButton("  HUD  ", g_ActiveTab == 0))        g_ActiveTab = 0; ImGui::SameLine();
-            if (TopTabButton("  Training  ", g_ActiveTab == 1))   g_ActiveTab = 1; ImGui::SameLine();
-            if (TopTabButton("  Inputs  ", g_ActiveTab == 2))     g_ActiveTab = 2; ImGui::SameLine();
-            if (TopTabButton("  Stats  ", g_ActiveTab == 3))      g_ActiveTab = 3; ImGui::SameLine();
-            if (TopTabButton("  Crosshair  ", g_ActiveTab == 4))  g_ActiveTab = 4; ImGui::SameLine();
-            if (TopTabButton("  Appearance  ", g_ActiveTab == 5)) g_ActiveTab = 5; ImGui::SameLine();
-            if (TopTabButton("  Misc  ", g_ActiveTab == 6))       g_ActiveTab = 6;
+            // Top Horizontal Tabs
+            if (TopTabButton(" HUD ", g_ActiveTab == 0))        g_ActiveTab = 0; ImGui::SameLine();
+            if (TopTabButton(" Training ", g_ActiveTab == 1))   g_ActiveTab = 1; ImGui::SameLine();
+            if (TopTabButton(" Inputs ", g_ActiveTab == 2))     g_ActiveTab = 2; ImGui::SameLine();
+            if (TopTabButton(" Stats ", g_ActiveTab == 3))      g_ActiveTab = 3; ImGui::SameLine();
+            if (TopTabButton(" Crosshair ", g_ActiveTab == 4))  g_ActiveTab = 4; ImGui::SameLine();
+            if (TopTabButton(" Appearance ", g_ActiveTab == 5)) g_ActiveTab = 5; ImGui::SameLine();
+            if (TopTabButton(" Offline ", g_ActiveTab == 6))    g_ActiveTab = 6; ImGui::SameLine();
+            if (TopTabButton(" Misc ", g_ActiveTab == 7))       g_ActiveTab = 7;
 
             ImGui::Separator();
             ImGui::Spacing();
@@ -499,6 +531,40 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
                 ImGui::SliderFloat("Corner Rounding", &g_CornerRounding, 0.0f, 16.0f, "%.0f px");
                 ImGui::SliderFloat("UI Scale", &g_UIScale, 0.8f, 1.3f, "%.2fx");
             } else if (g_ActiveTab == 6) {
+                ImGui::PushFont(g_FontBold); ImGui::Text("Offline Mode & Car Preset Planner"); ImGui::PopFont();
+                ImGui::Separator();
+
+                ImGui::Checkbox("Enable Offline Presets Mode Badge", &g_OfflineMode);
+                ImGui::Checkbox("Show Offline Safety Reminder", &g_ShowOfflineBanner);
+
+                if (g_ShowOfflineBanner) {
+                    ImGui::Spacing();
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.26f, 0.18f, 0.06f, 0.90f));
+                    ImGui::BeginChild("OfflineNotice", ImVec2(0, 44), true);
+                    ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.25f, 1.0f),
+                        "OFFLINE ONLY: This planner tracks setups safely without injecting DLLs.");
+                    ImGui::EndChild();
+                    ImGui::PopStyleColor();
+                }
+
+                ImGui::Spacing();
+                ImGui::Text("Select Loadout Preset Slot:");
+                for (int i = 0; i < 5; i++) {
+                    char slotBtn[32];
+                    std::snprintf(slotBtn, sizeof(slotBtn), "Slot %d", i + 1);
+                    if (TopTabButton(slotBtn, g_SelectedPreset == i)) g_SelectedPreset = i;
+                    if (i < 4) ImGui::SameLine();
+                }
+
+                ImGui::Spacing();
+                CarPreset& p = g_Presets[g_SelectedPreset];
+                ImGui::InputText("Preset Name", p.name, IM_ARRAYSIZE(p.name));
+                ImGui::InputText("Car Body", p.body, IM_ARRAYSIZE(p.body));
+                ImGui::InputText("Decal", p.decal, IM_ARRAYSIZE(p.decal));
+                ImGui::InputText("Wheels", p.wheels, IM_ARRAYSIZE(p.wheels));
+                ImGui::InputText("Boost", p.boost, IM_ARRAYSIZE(p.boost));
+                ImGui::InputText("Goal Explosion", p.goalExplosion, IM_ARRAYSIZE(p.goalExplosion));
+            } else if (g_ActiveTab == 7) {
                 ImGui::PushFont(g_FontBold); ImGui::Text("Miscellaneous Utilities"); ImGui::PopFont();
                 ImGui::Separator();
                 ImGui::Combo("Menu Toggle Key", &g_MenuKeyIndex, g_MenuKeyNames, IM_ARRAYSIZE(g_MenuKeyNames));
@@ -520,7 +586,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
             // Bottom Footer
             ImGui::Spacing();
-            ImGui::TextDisabled("Rocket Mod v0.4 (Top-Tabbed)  |  Menu: %s  |  Hide HUD: F6", g_MenuKeyNames[g_MenuKeyIndex]);
+            ImGui::TextDisabled("Rocket Mod v0.4.5  |  Mode: %s  |  Menu: %s  |  Hide HUD: F6",
+                g_OfflineMode ? "OFFLINE PRESETS" : "ONLINE SAFE",
+                g_MenuKeyNames[g_MenuKeyIndex]);
             ImGui::End();
         }
 
